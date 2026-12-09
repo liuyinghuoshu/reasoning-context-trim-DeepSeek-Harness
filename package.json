@@ -1,0 +1,23 @@
+{
+  "name": "reasoning-context-trim",
+  "version": "1.0.1",
+  "description": "DSH 插件：把过老的思维链、工具调用参数、工具输出和图片从上下文里清掉，只保留最近 N 轮的原文与所有正文；附带推理循环护栏",
+  "type": "module",
+  "main": "index.js",
+  "exports": {
+    ".": "./index.js",
+    "./client": "./client.js"
+  },
+  "license": "MIT",
+  "engines": {
+    "dsh": ">=0.2.2-rc.1"
+  },
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web"
+    }
+  }
+}

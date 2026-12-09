@@ -1,0 +1,58 @@
+# reasoning-context-trim bundle patch：把插件行插入 profile roster。
+#
+# 安装见同目录 README.md。这里只负责「插件行」本身，档案注册在 profile 的 package.json。
+#
+# 全部字段都可以留空——留空就用代码里的默认值（见下表）。
+#
+# ── 开关类 ──────────────────────────────────────────────
+# dryRun          true = 只统计写日志，不改请求（先验证结构用）
+# trimReasoning   清 assistant 的 reasoning 文本（块保留，只换文字）
+# trimToolCalls   清 assistant 的 tool-call 参数，换成 {}
+# trimToolResults 清工具消息的输出内容
+# trimImages      剔除旧图片（和工具同轮次；标 offloaded，请求组装时换占位）
+# deepTrim        连旧消息的正文也换成占位
+# summaryEnabled  动刀时写一条摘要消息留在正文里
+# summaryUseModel 摘要交给模型生成（关掉就纯本地规则摘要）
+# autoBudget      预算自动跟随模型窗口
+#
+# ── 轮次类（数字）──────────────────────────────────────
+# keepTurns       最近多少轮保留原样（默认 30）
+# nearTurns       其中最近多少轮连工具输出和图片都是原文（默认 30）
+# deepTurns       多少轮以上的老历史连正文也清（0 = 自动取 keepTurns+100）
+# batchTurns      攒够多少轮才清一次，避免每轮都动、每轮都破缓存（默认 30）
+#
+# ── 体积类 ──────────────────────────────────────────────
+# budgetChars     手设预算上限（token）
+# budgetRatio     窗口的多少比例当预算（默认 0.85，留 15% 给系统提示和回复）
+# triggerRatio    涨到预算的这个比例就开始压（默认 1）
+# lowWater        动刀时一次压到这个水位（默认 0.85）
+# noiseRatio      纯占位消息占比超过这个数就整段删（默认 0.55）
+# prefixAllowance 旧历史最多占预算的比例（默认 0.12）
+#
+# ── 其他 ────────────────────────────────────────────────
+# placeholder     被清掉的内容换成什么（默认「…」）
+#
+# ── 注意：摘要超时不可配 ─────────────────────────────────
+# 没有 summaryTimeoutMs 这个开关。摘要走「两段式」：
+#   单次尝试上限 SUMMARY_ATTEMPT_MS = 120000（2 分钟，到点查有没有真实内容）
+#   总上限     SUMMARY_TOTAL_MS     = 300000（5 分钟，到点无论有无都收尾）
+# 两段式是硬编码的，改了会破坏「2 分钟没出结果就换模型」的判据。
+- insert:
+    - id: reasoning-context-trim
+      name: reasoning-context-trim
+      config:
+        dryRun: false
+        keepTurns: 30
+        nearTurns: 30
+        deepTurns: 0
+        batchTurns: 30
+        placeholder: '…'
+        trimReasoning: true
+        trimToolCalls: true
+        trimToolResults: true
+        trimImages: true
+        deepTrim: true
+        summaryEnabled: true
+        summaryUseModel: true
+        autoBudget: true
+        budgetRatio: 0.85
