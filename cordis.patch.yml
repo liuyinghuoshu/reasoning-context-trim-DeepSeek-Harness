@@ -4,36 +4,48 @@
 #
 # 全部字段都可以留空——留空就用代码里的默认值（见下表）。
 #
+# ── 触发方式：阶梯水位（1.1.0 起）──────────────────────────
+# 只有体积能触发裁剪。判据是「真实 token 占模型窗口的比例」：
+#   第一次涨到 ladderStart（默认 20%）动刀；
+#   压完后按实际占比 + ladderStep（默认 20%）作为下一次的触发线；
+#   触发线最多抬到 ladderCeil（默认 100%）。
+#
+# ladderStart    首次触发水位（默认 0.20）
+# ladderStep     每次压完后的抬升步长（默认 0.20）
+# ladderCeil     触发线封顶（默认 1.0）
+#
+# ── 轮次类（数字）──────────────────────────────────────
+# keepTurns       最近多少轮保留原样（默认 30）
+# nearTurns       其中最近多少轮连工具输出和图片都是原文（默认 30）
+# deepTurns       多少轮以上的老历史连正文也清（0 = 自动取 keepTurns+100）
+#
 # ── 开关类 ──────────────────────────────────────────────
 # dryRun          true = 只统计写日志，不改请求（先验证结构用）
 # trimReasoning   清 assistant 的 reasoning 文本（块保留，只换文字）
 # trimToolCalls   清 assistant 的 tool-call 参数，换成 {}
 # trimToolResults 清工具消息的输出内容
 # trimImages      剔除旧图片（和工具同轮次；标 offloaded，请求组装时换占位）
-# deepTrim        连旧消息的正文也换成占位
-# summaryEnabled  动刀时写一条摘要消息留在正文里
+# deepTrim        连旧消息的正文也换成占位（默认 false，见下方说明）
+# summaryEnabled  动刀时写一条摘要消息留在正文里（默认 false，见下方说明）
 # summaryUseModel 摘要交给模型生成（关掉就纯本地规则摘要）
 # autoBudget      预算自动跟随模型窗口
 #
-# ── 轮次类（数字）──────────────────────────────────────
-# keepTurns       最近多少轮保留原样（默认 30）
-# nearTurns       其中最近多少轮连工具输出和图片都是原文（默认 30）
-# deepTurns       多少轮以上的老历史连正文也清（0 = 自动取 keepTurns+100）
-# batchTurns      攒够多少轮才清一次，避免每轮都动、每轮都破缓存（默认 30）
-#
 # ── 体积类 ──────────────────────────────────────────────
-# budgetChars     手设预算上限（token）
+# budgetChars     手设预算上限（token）。**不参与触发判断**，只当硬线兜底
 # budgetRatio     窗口的多少比例当预算（默认 0.85，留 15% 给系统提示和回复）
-# triggerRatio    涨到预算的这个比例就开始压（默认 1）
-# lowWater        动刀时一次压到这个水位（默认 0.85）
-# noiseRatio      纯占位消息占比超过这个数就整段删（默认 0.55）
-# prefixAllowance 旧历史最多占预算的比例（默认 0.12）
+# noiseRatio      纯占位消息占比超过这个数就顺带清一次（默认 0.55）
 #
 # ── 其他 ────────────────────────────────────────────────
 # placeholder     被清掉的内容换成什么（默认「…」）
 #
+# ── 为什么 deepTrim / summaryEnabled 默认关 ──────────────
+# KV 缓存：只要改动最老的历史，它后面所有新输入都要重算。
+#   正文有信息量，删了要重算，得不偿失 → deepTrim 默认 false
+#   摘要这件事压缩代理（billion-context）已经做了，且不破坏 KV → summaryEnabled 默认 false
+# 真正该省的是工具输出和思维链，它们删了不影响语义。
+#
 # ── 注意：摘要超时不可配 ─────────────────────────────────
-# 没有 summaryTimeoutMs 这个开关。摘要走「两段式」：
+# 摘要走「两段式」：
 #   单次尝试上限 SUMMARY_ATTEMPT_MS = 120000（2 分钟，到点查有没有真实内容）
 #   总上限     SUMMARY_TOTAL_MS     = 300000（5 分钟，到点无论有无都收尾）
 # 两段式是硬编码的，改了会破坏「2 分钟没出结果就换模型」的判据。
@@ -45,14 +57,15 @@
         keepTurns: 30
         nearTurns: 30
         deepTurns: 0
-        batchTurns: 30
         placeholder: '…'
         trimReasoning: true
         trimToolCalls: true
         trimToolResults: true
         trimImages: true
-        deepTrim: true
-        summaryEnabled: true
-        summaryUseModel: true
+        deepTrim: false
+        summaryEnabled: false
         autoBudget: true
         budgetRatio: 0.85
+        ladderStart: 0.2
+        ladderStep: 0.2
+        ladderCeil: 1
