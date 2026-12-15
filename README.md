@@ -336,7 +336,8 @@ C:\Users\<你>\.dsh\reasoning-trim-summary.json
 
 | 版本 | 主要变化 |
 |---|---|
-| **1.1.0** | 阶梯水位触发（替代预算/轮次触发）；接真实 `usage` 自动校准；正文替换默认关；摘要默认关；过时环境快照去重；面板显示水位与下次动刀线；删除 `batchTurns`、`lowWater`、`prefixAllowance` 三个失效旋钮 |
+| **1.1.1** | 锚点守卫：出站前修正中段 system/developer 更新失去 user/tool 锚的问题（修复 purge/占位清理/预算收敛后报 `UNSUPPORTED_CONTENT`）；applyBudget 不再把中段更新搬到头部 |
+| 1.1.0 | 阶梯水位触发（替代预算/轮次触发）；接真实 `usage` 自动校准；正文替换默认关；摘要默认关；过时环境快照去重；面板显示水位与下次动刀线；删除 `batchTurns`、`lowWater`、`prefixAllowance` 三个失效旋钮 |
 | 1.0.1 | `msgChars()` 计入图片；摘要 TTL 改 30 天 |
 | 1.0.0 | 首个发布版 |
 

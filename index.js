@@ -663,10 +663,13 @@ function applyBudget(msgs, budget, stat, target, protectFrom) {
 
   const sys = []
   const body = []
+  let leading = true
   for (const m of msgs) {
     const role = m && (m.role || m.type)
-    if (role === 'system' || role === 'developer') sys.push(m)
-    else body.push(m)
+    // 只抽「开头连续」的 system/developer。中段更新必须留在原位——
+    // 它们是挂在某条 user/tool 之后的锚定更新，搬到最前面会丢锚（UNSUPPORTED_CONTENT）。
+    if (leading && (role === 'system' || role === 'developer')) sys.push(m)
+    else { leading = false; body.push(m) }
   }
 
   // 删开头 = 请求的第一条消息变了 = 整段历史缓存作废（非缓存单价是缓存读取的 50 倍）。
@@ -721,17 +724,17 @@ function enforceHardLimit(msgs, sessionKey, optOverride) {
     if (out && out.length < msgs.length) {
       const after = countChars(out)
       log(`[重建] session=${sessionKey} 请求体 ${before} → ${after} token，消息 ${msgs.length} → ${out.length} 条（超硬线，一次性重建）`)
-      return { msgs: out, trimmed: true }
+      return { msgs: withAnchors(out), trimmed: true }
     }
     // 重建没成功（拿不到摘要/无可保留）：退回 applyBudget 兜底
     const stat = { reasoning: 0, toolCall: 0, toolResult: 0, dropped: 0, saved: 0, textKept: 0, budgetDropped: 0, injectTask: 0, injectTaskSaved: 0, injectGen: 0, injectGenSaved: 0, image: 0, imageSaved: 0 }
     const res = applyBudget(msgs, HARD_LIMIT_TARGET, stat, HARD_LIMIT_TARGET)
     const fallback = (res && Array.isArray(res.msgs)) ? res.msgs : msgs
     log(`[重建] session=${sessionKey} 重建未成功，退回 applyBudget（${before} → ${countChars(fallback)}）`)
-    return { msgs: fallback, trimmed: !!(res && res.changed) }
+    return { msgs: withAnchors(fallback), trimmed: !!(res && res.changed) }
   } catch (e) {
     log('[硬线] 检查失败: ' + (e && e.message ? e.message : e))
-    return { msgs: msgs, trimmed: false }
+    return { msgs: withAnchors(msgs), trimmed: false }
   }
 }
 
@@ -800,7 +803,7 @@ function rebuildContext(msgs, sessionKey, meta, optOverride) {
     // ⑤ 配对修复
     const fixed = repairToolPairing(rebuilt)
     // repairToolPairing 返回 { msgs, orphanResults, orphanCalls }，不是裸数组
-    const finalMsgs = (fixed && Array.isArray(fixed.msgs)) ? fixed.msgs : rebuilt
+    const finalMsgs = withAnchors((fixed && Array.isArray(fixed.msgs)) ? fixed.msgs : rebuilt)
     log(`[重建] session=${sessionKey} 原因=${meta && meta.reason ? meta.reason : '手动'}，丢掉前 ${keepFrom} 条，保留 ${finalMsgs.length} 条，摘要 ${summaryText.length} 字符`)
     return finalMsgs
   } catch (e) {
@@ -861,6 +864,116 @@ function repairToolPairing(msgs) {
   }
   flush()
   return { msgs: out, orphanResults, orphanCalls }
+}
+
+/**
+ * 锚点守卫：DeepSeek Messages 把中段 system / developer 更新序列化成
+ * 「必须挂在一条 user 或 tool-result turn 之后」的 system 消息。
+ * 裁剪（purge / 占位骨架清理 / 预算收敛 / 重建）可能把某条 developer 前面的
+ * 那条 user/tool 整条删掉，wire 里它前面就只剩 assistant → 上游直接拒整个请求：
+ *   DeepSeek Messages cannot represent system update without a preceding user or tool-result turn
+ * 这里在最终出站前扫一遍：凡是前面没有 user/tool 锚的更新一律推迟到下一个
+ * user/tool 之后再发出（wire 里 system update 本来就排在最近一条 user 之后，
+ * 所以等价；实在没有后续锚点的才丢弃）。
+ */
+function repairSystemAnchors(msgs) {
+  if (!Array.isArray(msgs) || msgs.length === 0) return { msgs, moved: 0, dropped: 0 }
+  const out = []
+  let deferred = []
+  let lastWire = null   // 'user' | 'assistant' | null —— 模拟 wire 里最后一条消息的角色
+  let sawWire = false   // 是否已经产生过 wire 消息（决定 system 是否属于顶层）
+  let moved = 0
+  let dropped = 0
+
+  const pushDeferred = () => {
+    if (deferred.length === 0) return
+    for (const d of deferred) out.push(d)
+    deferred = []
+  }
+
+  for (const msg of msgs) {
+    if (!msg) continue
+    const role = msg.role || msg.type
+
+    if (role === 'developer') {
+      // tool-addition / tool-removal / text 投影为空时 serializer 不入队，无锚也合法
+      const hasContent = Array.isArray(msg.content) && msg.content.some((b) => b && (
+        (b.type === 'text' && typeof b.text === 'string' && b.text.length > 0) ||
+        b.type === 'tool-addition' || b.type === 'tool-removal'))
+      if (!hasContent) { out.push(msg); continue }
+      if (lastWire === 'user') out.push(msg)
+      else { deferred.push(msg); moved++ }
+      continue
+    }
+
+    if (role === 'system') {
+      const text = typeof msg.content === 'string'
+        ? msg.content
+        : (Array.isArray(msg.content) ? msg.content.filter((b) => b && b.type === 'text' && typeof b.text === 'string').map((b) => b.text).join('\n\n') : '')
+      if (text.trim().length === 0) { out.push(msg); continue }   // 空 system 不进 wire
+      // 顶层 system（还没有任何 wire 消息）留在头部即可：serializer 会把它并进顶层 system 字段，无需锚
+      if (!sawWire) { out.push(msg); continue }
+      if (lastWire === 'user') out.push(msg)
+      else { deferred.push(msg); moved++ }
+      continue
+    }
+
+    if (role === 'assistant') {
+      const empty = !Array.isArray(msg.content) || msg.content.length === 0
+      if (empty) { out.push(msg); continue }                       // serializer 会跳过它
+      // assistant 会触发 flushSystemUpdates：此刻 deferred 仍挂不上（它是 assistant），继续等下一个 user
+      out.push(msg)
+      lastWire = 'assistant'
+      sawWire = true
+      continue
+    }
+
+    if (role === 'user') {
+      const c = msg.content
+      const projects = typeof c === 'string'
+        ? c.length > 0
+        : (Array.isArray(c) && c.some((b) => b && ((b.type === 'text' && typeof b.text === 'string' && b.text.length > 0) || b.type === 'image')))
+      if (!projects) { out.push(msg); continue }                    // 投影为空 → serializer 跳过，不能当锚
+      out.push(msg)
+      lastWire = 'user'
+      sawWire = true
+      pushDeferred()
+      continue
+    }
+
+    if (isToolMessage(msg) || role === 'tool') {
+      // tool 消息：投影成 user 侧 tool_result，是合法锚点
+      out.push(msg)
+      lastWire = 'user'
+      sawWire = true
+      pushDeferred()
+      continue
+    }
+
+    // 未知角色：保守按 assistant 处理（无锚），不冒充 user
+    out.push(msg)
+    lastWire = 'assistant'
+    sawWire = true
+  }
+
+  if (deferred.length > 0) {
+    if (lastWire === 'user') pushDeferred()
+    else { dropped += deferred.length; deferred = [] }
+  }
+  return { msgs: out, moved, dropped }
+}
+
+function withAnchors(msgs) {
+  try {
+    const r = repairSystemAnchors(msgs)
+    if (r.moved > 0 || r.dropped > 0) {
+      log(`[锚点守卫] 重定位 system/developer 更新 ${r.moved} 条${r.dropped ? `，丢弃 ${r.dropped} 条无法锚定的` : ''}`)
+    }
+    return r.msgs
+  } catch (e) {
+    log('[锚点守卫] 失败: ' + (e && e.message ? e.message : e))
+    return msgs
+  }
 }
 
 /**
@@ -3156,10 +3269,11 @@ function trimMessages(msgs, sessionKey, opt, dryRun) {
   if (!touched) {
     log(`无可清理 ${summaryText}`)
     const h2 = enforceHardLimit(msgs, sessionKey, opt)
-    return { msgs: h2.msgs, changed: h2.trimmed, hardTrimmed: h2.trimmed, nearFrom, willTrim: false }
+    const anchored = withAnchors(h2.msgs)
+    return { msgs: anchored, changed: h2.trimmed || anchored !== h2.msgs, hardTrimmed: h2.trimmed, nearFrom, willTrim: false }
   }
 
-  let resultMsgs = repairToolPairing(out).msgs
+  let resultMsgs = withAnchors(repairToolPairing(out).msgs)
   log(`【已清】${summaryText}`)
 
   /* ---- 8. 纯占位骨架清理（只在动刀时顺带做一次） ---- */
@@ -3179,7 +3293,7 @@ function trimMessages(msgs, sessionKey, opt, dryRun) {
         kept.push(m)
       }
       if (dropped > 0) {
-        resultMsgs = repairToolPairing(kept).msgs
+        resultMsgs = withAnchors(repairToolPairing(kept).msgs)
         stat.dropped += dropped
         log(`[清除旧历史] 纯占位 ${noiseMsgs.length} 条 / ${noiseChars} 字符（占历史段 ${((noiseChars / histChars) * 100).toFixed(0)}%）→ 剔除 ${dropped} 条，剩 ${resultMsgs.length} 条 / ${countChars(resultMsgs)} 字符`)
       }
@@ -3197,7 +3311,7 @@ function trimMessages(msgs, sessionKey, opt, dryRun) {
     const protectFrom = turnBoundary(resAsstIdx, resAsstIdx.length, nearTurns)
     const cut = applyBudget(resultMsgs, target, stat, target, protectFrom)
     if (cut.changed) {
-      resultMsgs = repairToolPairing(cut.msgs).msgs
+      resultMsgs = withAnchors(repairToolPairing(cut.msgs).msgs)
       log(`[硬线] ${Math.round(resultReal)} token > 上限 ${hardCeil} token → 删最旧 ${cut.dropped} 条，剩 ${resultMsgs.length} 条 / ${countChars(resultMsgs)} 字符`)
     }
   }
@@ -3919,12 +4033,13 @@ export function apply(ctx, config = {}) {
           // 【2026-12-12】记下「这次真正要发出去的内容有多大」，
           // 等 llm/stream 的 usage 回来时与真实 token 配成一对做校准。
           // 必须记 r.msgs 的体积（裁剪后、真正发送的那份），不是原始 msgs。
-          try { noteEstimated(sessionKey, countChars(r.msgs)) } catch {}
+          const finalMsgs = withAnchors(r.msgs)
+          try { noteEstimated(sessionKey, countChars(finalMsgs)) } catch {}
           if (!loggedOnce) {
             loggedOnce = true
-            log(`[生效] session=${sessionKey} 原始=${msgs.length} 条 → 返回=${r.msgs.length} 条 changed=${r.changed} trimOff=${off}`)
+            log(`[生效] session=${sessionKey} 原始=${msgs.length} 条 → 返回=${finalMsgs.length} 条 changed=${r.changed} trimOff=${off}`)
           }
-          return r.msgs
+          return finalMsgs
         } catch (e) {
           log('裁剪失败: ' + (e && e.stack ? e.stack : e))
           return msgs
